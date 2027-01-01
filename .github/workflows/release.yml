@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: release-main
@@ -55,3 +56,11 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag "$TAG_NAME" "${{ github.event.workflow_run.head_sha }}"
           git push origin "$TAG_NAME"
+
+      # A tag pushed with GITHUB_TOKEN doesn't start other workflows, so the
+      # image publish has to be started here.
+      - name: Publish the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.version.outputs.tag }}
+        run: gh workflow run docker-publish.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG_NAME"
