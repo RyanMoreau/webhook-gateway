@@ -26,15 +26,34 @@ type NotifyConfig struct {
 }
 
 type ProviderConfig struct {
-	Type        string `yaml:"type"`          // "telegram" (more to come)
+	Type        string `yaml:"type"`          // "telegram", "http" or "smtp"
 	BotTokenEnv string `yaml:"bot_token_env"` // env var name for bot/API token
 	BotToken    string `yaml:"-"`             // resolved at load time
+
+	// http: posts each message as JSON to the channel's target URL.
+	Header   string `yaml:"header"`    // header that carries the token (default Authorization)
+	TokenEnv string `yaml:"token_env"` // env var name for the token
+	Token    string `yaml:"-"`         // resolved at load time
+
+	// smtp: emails each message to the channel's target address.
+	HostEnv     string `yaml:"host_env"`
+	PortEnv     string `yaml:"port_env"`
+	UserEnv     string `yaml:"user_env"`
+	PasswordEnv string `yaml:"password_env"`
+	FromEnv     string `yaml:"from_env"`
+	Host        string `yaml:"-"` // resolved at load time, like the four below
+	Port        string `yaml:"-"`
+	User        string `yaml:"-"`
+	Password    string `yaml:"-"`
+	From        string `yaml:"-"`
 }
 
 type ChannelConfig struct {
 	Provider  string `yaml:"provider"`    // references a key in providers
 	ChatIDEnv string `yaml:"chat_id_env"` // env var name (optional, mutually exclusive with target)
+	TargetEnv string `yaml:"target_env"`  // env var name for target; wins over target when set
 	Target    string `yaml:"target"`      // literal target value (chat ID, webhook URL, etc.)
+	Fallback  string `yaml:"fallback"`    // channel to use when this one can't deliver (optional)
 }
 
 type ServerConfig struct {
@@ -285,6 +304,14 @@ func resolveSecrets(cfg *Config) error {
 			p.BotToken = os.Getenv(p.BotTokenEnv)
 			// Provider tokens are optional — gateway works without notifications.
 		}
+		for env, field := range map[*string]*string{
+			&p.TokenEnv: &p.Token, &p.HostEnv: &p.Host, &p.PortEnv: &p.Port,
+			&p.UserEnv: &p.User, &p.PasswordEnv: &p.Password, &p.FromEnv: &p.From,
+		} {
+			if *env != "" {
+				*field = os.Getenv(*env)
+			}
+		}
 		cfg.Notify.Providers[name] = p
 	}
 
@@ -295,8 +322,13 @@ func resolveSecrets(cfg *Config) error {
 			if val != "" {
 				ch.Target = val
 			}
-			cfg.Notify.Channels[name] = ch
 		}
+		if ch.TargetEnv != "" {
+			if val := os.Getenv(ch.TargetEnv); val != "" {
+				ch.Target = val
+			}
+		}
+		cfg.Notify.Channels[name] = ch
 	}
 
 	return nil

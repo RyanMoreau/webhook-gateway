@@ -15,6 +15,7 @@ import (
 type channel struct {
 	provider Provider
 	target   string
+	fallback string // channel name; empty = none
 }
 
 // Handler serves the POST /notify and POST /notify/edit endpoints.
@@ -78,7 +79,23 @@ func NewHandler(cfg config.NotifyConfig) (*Handler, error) {
 		if cc.Target == "" {
 			return nil, fmt.Errorf("channel %q: no target configured", name)
 		}
-		channels[name] = channel{provider: p, target: cc.Target}
+		channels[name] = channel{provider: p, target: cc.Target, fallback: cc.Fallback}
+	}
+
+	for name, cc := range cfg.Channels {
+		if cc.Fallback == "" {
+			continue
+		}
+		next, defined := cfg.Channels[cc.Fallback]
+		if !defined || cc.Fallback == name {
+			return nil, fmt.Errorf("channel %q: unknown fallback channel %q", name, cc.Fallback)
+		}
+		if next.Fallback != "" {
+			return nil, fmt.Errorf("channel %q: fallback channel %q can't have its own fallback", name, cc.Fallback)
+		}
+		if _, ready := channels[cc.Fallback]; !ready {
+			slog.Warn("fallback channel is not set up", "channel", name, "fallback", cc.Fallback)
+		}
 	}
 
 	if len(channels) == 0 {
@@ -97,7 +114,26 @@ func NewHandler(cfg config.NotifyConfig) (*Handler, error) {
 func buildProvider(pc config.ProviderConfig) (Provider, error) {
 	switch pc.Type {
 	case "telegram", "":
-		return NewTelegramProvider(pc.BotToken), nil
+		// Returned through a check: a nil *TelegramProvider is not a nil Provider.
+		if p := NewTelegramProvider(pc.BotToken); p != nil {
+			return p, nil
+		}
+		return nil, nil
+	case "http":
+		if pc.TokenEnv != "" && pc.Token == "" {
+			return nil, nil
+		}
+		header := pc.Header
+		if header == "" {
+			header = "Authorization"
+		}
+		return NewHTTPProvider(header, pc.Token), nil
+	case "smtp":
+		p, err := NewSMTPProvider(pc.Host, pc.Port, pc.User, pc.Password, pc.From)
+		if p == nil || err != nil {
+			return nil, err
+		}
+		return p, nil
 	default:
 		return nil, fmt.Errorf("unknown provider type %q", pc.Type)
 	}
@@ -111,6 +147,7 @@ func (h *Handler) Stats() *Stats {
 // sendRequest is the JSON body for POST /notify.
 type sendRequest struct {
 	Channel   string `json:"channel"`              // logical channel name
+	Level     string `json:"level,omitempty"`      // passed on to http providers; others ignore it
 	Text      string `json:"text"`                 // message text (required for send)
 	ParseMode string `json:"parse_mode,omitempty"` // HTML (default) or Markdown
 	Photo     string `json:"photo,omitempty"`      // photo URL or file_id
@@ -174,13 +211,17 @@ func (h *Handler) handleSend(w http.ResponseWriter, r *http.Request) {
 
 	logger := slog.With("channel", req.Channel)
 
-	var result *SendResult
-	var err error
-
-	if req.Photo != "" {
-		result, err = ch.provider.SendPhoto(ch.target, req.Photo, req.Caption, req.ParseMode)
-	} else {
-		result, err = ch.provider.Send(ch.target, req.Text, req.ParseMode)
+	result, err := ch.deliver(req)
+	if err != nil && ch.fallback != "" {
+		if next, ready := h.channels[ch.fallback]; ready {
+			logger.Warn("notification failed, using the fallback", "fallback", ch.fallback, "error", err)
+			var nextErr error
+			if result, nextErr = next.deliver(req); nextErr != nil {
+				err = fmt.Errorf("%w; fallback %s: %w", err, ch.fallback, nextErr)
+			} else {
+				err = nil
+			}
+		}
 	}
 
 	if err != nil {
@@ -198,6 +239,16 @@ func (h *Handler) handleSend(w http.ResponseWriter, r *http.Request) {
 		"ok":         true,
 		"message_id": result.MessageID,
 	})
+}
+
+func (ch channel) deliver(req sendRequest) (*SendResult, error) {
+	if s, ok := ch.provider.(MessageSender); ok {
+		return s.SendMessage(ch.target, Message(req))
+	}
+	if req.Photo != "" {
+		return ch.provider.SendPhoto(ch.target, req.Photo, req.Caption, req.ParseMode)
+	}
+	return ch.provider.Send(ch.target, req.Text, req.ParseMode)
 }
 
 func (h *Handler) handleEdit(w http.ResponseWriter, r *http.Request) {

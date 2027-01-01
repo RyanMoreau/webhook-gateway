@@ -125,9 +125,17 @@ notify:
     telegram:
       type: telegram
       bot_token_env: TELEGRAM_BOT_TOKEN
-    # slack:                          # add providers as needed
-    #   type: slack
-    #   bot_token_env: SLACK_BOT_TOKEN
+    # hub:                            # post each message as JSON to your own service
+    #   type: http                    # {id, channel, level, text, parse_mode}; 2xx = taken
+    #   header: Authorization
+    #   token_env: HUB_TOKEN
+    # email:                          # plain-text email, first line = subject
+    #   type: smtp
+    #   host_env: SMTP_HOST
+    #   port_env: SMTP_PORT           # default 587
+    #   user_env: SMTP_USER
+    #   password_env: SMTP_PASSWORD
+    #   from_env: SMTP_FROM
   channels:
     default:
       provider: telegram
@@ -141,6 +149,10 @@ notify:
     billing:
       provider: telegram
       chat_id_env: TELEGRAM_CHAT_ID
+      # fallback: backup-email        # used when this channel can't deliver
+    # backup-email:
+    #   provider: email
+    #   target_env: BACKUP_EMAIL
 
 dead_letter:
   type: file
