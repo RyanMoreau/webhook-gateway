@@ -23,6 +23,23 @@ type Provider interface {
 	SendPhoto(target, photo, caption, parseMode string) (*SendResult, error)
 }
 
+// Message is a whole notification, for providers that pass it on to a service
+// that decides for itself what to do with each channel and level.
+type Message struct {
+	Channel   string `json:"channel,omitempty"`
+	Level     string `json:"level,omitempty"`
+	Text      string `json:"text,omitempty"`
+	ParseMode string `json:"parse_mode,omitempty"`
+	Photo     string `json:"photo,omitempty"`
+	Caption   string `json:"caption,omitempty"`
+}
+
+// MessageSender is implemented by providers that want the whole Message
+// instead of its text alone.
+type MessageSender interface {
+	SendMessage(target string, m Message) (*SendResult, error)
+}
+
 // SendResult holds the response from a provider after sending a message.
 type SendResult struct {
 	MessageID int `json:"message_id"`
